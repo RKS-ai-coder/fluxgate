@@ -1,0 +1,9 @@
+routes:
+  - prefix: /api/auth
+    upstream: http://localhost:8001
+
+  - prefix: /api/billing
+    upstream: http://localhost:8002
+
+  - prefix: /api/products
+    upstream: http://localhost:8003

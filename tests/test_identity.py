@@ -1,13 +1,17 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 
-client = TestClient(app)
+@pytest.fixture
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
 
 
-def test_valid_client_id():
+def test_valid_client_id(client):
     response = client.get(
-        "/api/payments",
+        "/api/auth/users",
         headers={"X-Client-ID": "client_123"}
     )
 
@@ -15,15 +19,15 @@ def test_valid_client_id():
     assert response.json()["client_id"] == "client_123"
 
 
-def test_missing_client_id():
-    response = client.get("/api/payments")
+def test_missing_client_id(client):
+    response = client.get("/api/auth/users")
 
     assert response.status_code == 401
 
 
-def test_empty_client_id():
+def test_empty_client_id(client):
     response = client.get(
-        "/api/payments",
+        "/api/auth/users",
         headers={"X-Client-ID": ""}
     )
 
