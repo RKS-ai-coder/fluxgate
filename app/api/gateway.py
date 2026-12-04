@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Request, HTTPException
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.core.identity import get_client
 from app.core.policy import get_policy
@@ -6,14 +7,80 @@ from app.core.policy import get_policy
 router = APIRouter(tags=["Gateway"])
 
 
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+}
+
+RESERVED_HEADERS = {
+    "x-client-id",
+    "x-tenant-id",
+    "x-user-id",
+    "x-roles",
+    "x-permissions",
+    "x-authenticated-user",
+    "x-authenticated-tenant",
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+}
+
+
+def get_connection_headers(headers) -> set[str]:
+    connection_value = headers.get("connection", "")
+
+    return {
+        header.strip().lower()
+        for header in connection_value.split(",")
+        if header.strip()
+    }
+
+
+def filter_request_headers(headers):
+    excluded = (
+        HOP_BY_HOP_HEADERS
+        | get_connection_headers(headers)
+        | RESERVED_HEADERS
+    )
+
+    excluded.update({"host", "content-length"})
+
+    return [
+        (name, value)
+        for name, value in headers.raw
+        if name.decode("latin-1").lower() not in excluded
+    ]
+
+
+def filter_response_headers(headers):
+    excluded = HOP_BY_HOP_HEADERS | get_connection_headers(headers)
+
+    return [
+        (name, value)
+        for name, value in headers.raw
+        if name.decode("latin-1").lower() not in excluded
+    ]
+
+
 @router.api_route(
     "/api/{path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
 )
 async def gateway(request: Request, path: str):
+    # 1. Identify client and resolve its policy
     client_id = get_client(request)
-    policy = get_policy(client_id)
+    _policy = get_policy(client_id)
 
+    # 2. Resolve configured upstream
     registry = request.app.state.route_registry
 
     upstream_url = registry.resolve(
@@ -27,14 +94,58 @@ async def gateway(request: Request, path: str):
             detail="No upstream route configured",
         )
 
-    return {
-        "message": "Route resolved successfully",
-        "client_id": client_id,
-        "policy": {
-            "requests_limit": policy.requests_limit,
-            "window_seconds": policy.window_seconds,
-        },
-        "method": request.method,
-        "public_path": request.url.path,
-        "upstream_url": upstream_url,
-    }
+    # 3. Prepare outgoing request
+    http_client: httpx.AsyncClient = request.app.state.http_client
+
+    request_body = await request.body()
+
+    outbound_request = http_client.build_request(
+        method=request.method,
+        url=upstream_url,
+        headers=filter_request_headers(request.headers),
+        content=request_body,
+    )
+
+    # 4. Forward request and collect the raw upstream response
+    upstream_response = None
+
+    try:
+        upstream_response = await http_client.send(
+            outbound_request,
+            stream=True,
+        )
+
+        response_body = b"".join(
+            [
+                chunk
+                async for chunk in upstream_response.aiter_raw()
+            ]
+        )
+
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="Upstream request timed out",
+        )
+
+    except httpx.RequestError:
+        raise HTTPException(
+            status_code=502,
+            detail="Upstream service unavailable",
+        )
+
+    finally:
+        if upstream_response is not None:
+            await upstream_response.aclose()
+
+    # 5. Return upstream response to original client
+    response = Response(
+        content=response_body,
+        status_code=upstream_response.status_code,
+    )
+
+    response.raw_headers = filter_response_headers(
+        upstream_response.headers
+    )
+
+    return response

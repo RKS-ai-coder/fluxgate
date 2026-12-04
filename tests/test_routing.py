@@ -3,8 +3,8 @@ from pydantic import ValidationError
 
 from app.core.routing import (
     RouteConfig,
-    RoutingConfig,
     RouteRegistry,
+    RoutingConfig,
 )
 
 

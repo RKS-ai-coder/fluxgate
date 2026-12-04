@@ -1,16 +1,33 @@
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 
-from app.api.health import router as health_router
 from app.api.gateway import router as gateway_router
+from app.api.health import router as health_router
 from app.core.routing import load_route_registry
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.route_registry = load_route_registry()
-    yield
+
+    timeout = httpx.Timeout(
+        connect=5.0,
+        read=20.0,
+        write=10.0,
+        pool=5.0,
+    )
+
+    app.state.http_client = httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=False,
+    )
+
+    try:
+        yield
+    finally:
+        await app.state.http_client.aclose()
 
 
 app = FastAPI(
@@ -22,3 +39,4 @@ app = FastAPI(
 
 app.include_router(health_router)
 app.include_router(gateway_router)
+

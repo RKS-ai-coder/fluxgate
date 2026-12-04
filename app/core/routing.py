@@ -43,9 +43,12 @@ class RouteConfig(BaseModel):
             raise ValueError("Invalid upstream URL")
 
         try:
-            parsed.port
+            port = parsed.port
         except ValueError as exc:
             raise ValueError("Invalid upstream port") from exc
+
+        if port == 0:
+            raise ValueError("Invalid upstream port")
 
         return value.rstrip("/")
 
@@ -81,7 +84,7 @@ class RouteRegistry:
             data = yaml.safe_load(file)
 
         if not isinstance(data, dict):
-            raise ValueError("Routing configuration must be a YAML mapping")
+            raise TypeError("Routing configuration must be a YAML mapping")
 
         config = RoutingConfig.model_validate(data)
         return cls(config.routes)
