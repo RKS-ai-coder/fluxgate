@@ -105,3 +105,40 @@ def test_rejects_duplicate_prefixes():
 
     with pytest.raises(ValidationError):
         RoutingConfig(routes=[route, route])
+
+
+def test_route_has_required_permissions():
+    route = RouteConfig(
+        prefix="/api/auth",
+        upstream="http://localhost:8001",
+        required_permissions=["auth:read"],
+    )
+
+    assert route.required_permissions == ["auth:read"]
+
+
+def test_route_permissions_default_to_empty():
+    route = RouteConfig(
+        prefix="/api/auth",
+        upstream="http://localhost:8001",
+    )
+
+    assert route.required_permissions == []
+
+
+def test_route_rejects_empty_permission():
+    with pytest.raises(ValidationError):
+        RouteConfig(
+            prefix="/api/auth",
+            upstream="http://localhost:8001",
+            required_permissions=[""],
+        )
+
+
+def test_route_rejects_duplicate_permissions():
+    with pytest.raises(ValidationError):
+        RouteConfig(
+            prefix="/api/auth",
+            upstream="http://localhost:8001",
+            required_permissions=["auth:read", "auth:read"],
+        )

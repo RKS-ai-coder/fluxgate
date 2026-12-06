@@ -1,17 +1,16 @@
+import time
+
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app.core.identity import API_KEYS, create_api_key
-from app.main import app
-
-import time
-
-import jwt
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-
 from app.core.jwt import JWTConfig
+from app.core.authorization import CLIENT_PERMISSIONS
+from app.main import app
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +79,7 @@ def create_token(jwt_environment):
             "aud": "fluxgate",
             "iat": now,
             "exp": now + 3600,
+            "permissions": ["auth:read"],
         }
 
         if overrides:
@@ -334,3 +334,68 @@ def test_both_authentication_methods_rejected(
     )
 
     assert response.status_code == 401
+
+
+
+def test_jwt_with_required_permission_can_access_route(
+    jwt_client, create_token, monkeypatch
+):
+    async def mock_send(self, request, **kwargs):
+        return httpx.Response(
+            status_code=200,
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    token = create_token({"permissions": ["products:read"]})
+
+    response = jwt_client.get(
+        "/api/products/items/42",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+
+
+def test_jwt_without_required_permission_gets_403(
+    jwt_client, create_token, monkeypatch
+):
+    async def mock_send(self, request, **kwargs):
+        pytest.fail("Unauthorized request reached upstream")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    token = create_token({"permissions": ["auth:read"]})
+
+    response = jwt_client.get(
+        "/api/products/items/42",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Insufficient permissions to access this route"
+    )
+
+
+def test_forged_permissions_header_cannot_grant_access(
+    jwt_client, create_token, monkeypatch
+):
+    async def mock_send(self, request, **kwargs):
+        pytest.fail("Unauthorized request reached upstream")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    token = create_token({"permissions": ["auth:read"]})
+
+    response = jwt_client.get(
+        "/api/products/items/42",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-Permissions": "products:read",
+        },
+    )
+
+    assert response.status_code == 403

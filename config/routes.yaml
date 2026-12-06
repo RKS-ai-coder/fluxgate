@@ -1,9 +1,15 @@
 routes:
   - prefix: /api/auth
     upstream: http://localhost:8001
+    required_permissions:
+      - auth:read
 
   - prefix: /api/billing
     upstream: http://localhost:8002
+    required_permissions:
+      - billing:read
 
   - prefix: /api/products
     upstream: http://localhost:8003
+    required_permissions:
+      - products:read

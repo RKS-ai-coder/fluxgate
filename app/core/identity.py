@@ -113,7 +113,25 @@ def get_client(request: Request) -> str:
             detail="Invalid or expired access token",
         ) from None
 
+    permissions = claims.get("permissions", [])
+
+    if (
+        not isinstance(permissions, list)
+        or any(
+            not isinstance(permission, str)
+            or not permission
+            or permission != permission.strip()
+            for permission in permissions
+        )
+        or len(permissions) != len(set(permissions))
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid access token claims",
+        )
+
     request.state.auth_method = "jwt"
     request.state.subject = claims["sub"]
+    request.state.permissions = permissions
 
     return claims["client_id"]

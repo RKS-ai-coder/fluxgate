@@ -5,8 +5,8 @@ from fastapi import FastAPI
 
 from app.api.gateway import router as gateway_router
 from app.api.health import router as health_router
-from app.core.routing import load_route_registry
 from app.core.jwt import load_jwt_config
+from app.core.routing import load_route_registry
 
 
 @asynccontextmanager

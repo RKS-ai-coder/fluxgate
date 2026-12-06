@@ -7,6 +7,7 @@ from app.api.gateway import (
     filter_response_headers,
 )
 from app.core.identity import API_KEYS, create_api_key
+from app.core.authorization import CLIENT_PERMISSIONS
 from app.main import app
 
 
@@ -342,3 +343,37 @@ def test_proxy_handles_empty_request_body(client, monkeypatch):
 
     assert response.status_code == 200
     assert captured["body"] == b""
+
+
+
+def test_api_key_client_with_permission_can_access_route(client, monkeypatch):
+    async def mock_send(self, request, **kwargs):
+        return httpx.Response(
+            status_code=200,
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get("/api/products/items/42")
+
+    assert response.status_code == 200
+
+
+def test_api_key_client_without_permission_gets_403(monkeypatch):
+    with TestClient(app) as test_client:
+        api_key = create_api_key("client_456")
+        test_client.headers["X-API-Key"] = api_key
+
+        async def mock_send(self, request, **kwargs):
+            pytest.fail("Unauthorized request reached upstream")
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+        response = test_client.get("/api/products/items/42")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Insufficient permissions to access this route"
+    )

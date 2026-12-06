@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 class RouteConfig(BaseModel):
     prefix: str = Field(min_length=1)
     upstream: str = Field(min_length=1)
+    required_permissions: list[str] = Field(default_factory=list)
 
     @field_validator("prefix")
     @classmethod
@@ -51,6 +52,17 @@ class RouteConfig(BaseModel):
             raise ValueError("Invalid upstream port")
 
         return value.rstrip("/")
+
+    @field_validator("required_permissions")
+    @classmethod
+    def validate_required_permissions(cls, value: list[str]) -> list[str]:
+        if any(not permission or permission != permission.strip() for permission in value):
+            raise ValueError("Invalid required permission")
+
+        if len(value) != len(set(value)):
+            raise ValueError("Duplicate required permissions")
+
+        return value
 
     @model_validator(mode="after")
     def validate_route(self):

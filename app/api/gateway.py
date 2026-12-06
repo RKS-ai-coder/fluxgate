@@ -1,6 +1,7 @@
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 
+from app.core.authorization import authorize_route
 from app.core.identity import get_client
 from app.core.policy import get_policy
 
@@ -77,25 +78,36 @@ def filter_response_headers(headers):
     methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
 )
 async def gateway(request: Request, path: str):
-    # 1. Identify client and resolve its policy
+    # 1. Authenticate the client
     client_id = get_client(request)
-    _policy = get_policy(client_id)
 
-    # 2. Resolve configured upstream
+    # 2. Match the configured route
     registry = request.app.state.route_registry
+    route = registry.match(request.url.path)
 
-    upstream_url = registry.resolve(
-        path=request.url.path,
-        query=request.url.query,
-    )
-
-    if upstream_url is None:
+    if route is None:
         raise HTTPException(
             status_code=404,
             detail="No upstream route configured",
         )
 
-    # 3. Prepare outgoing request
+    # 3. Authorize access to the route
+    authorize_route(
+        request=request,
+        client_id=client_id,
+        required_permissions=route.required_permissions,
+    )
+
+    # 4. Resolve the client's rate-limit policy
+    _policy = get_policy(client_id)
+
+    # 5. Resolve upstream URL
+    upstream_url = registry.resolve(
+        path=request.url.path,
+        query=request.url.query,
+    )
+
+    # 6. Prepare outgoing request
     http_client: httpx.AsyncClient = request.app.state.http_client
 
     request_body = await request.body()
@@ -107,7 +119,7 @@ async def gateway(request: Request, path: str):
         content=request_body,
     )
 
-    # 4. Forward request and collect the raw upstream response
+    # 7. Forward request and collect upstream response
     upstream_response = None
 
     try:
@@ -139,7 +151,7 @@ async def gateway(request: Request, path: str):
         if upstream_response is not None:
             await upstream_response.aclose()
 
-    # 5. Return upstream response to original client
+    # 8. Return upstream response
     response = Response(
         content=response_body,
         status_code=upstream_response.status_code,
