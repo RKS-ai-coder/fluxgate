@@ -1,10 +1,17 @@
-
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.identity import API_KEYS, create_api_key
 from app.main import app
+
+import time
+
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from app.core.jwt import JWTConfig
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +30,68 @@ def client():
 @pytest.fixture
 def valid_api_key():
     return create_api_key("client_123")
+
+
+@pytest.fixture
+def jwt_environment():
+    private_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=2048,
+    )
+
+    private_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+    public_pem = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+    config = JWTConfig(
+        public_key=public_pem.decode("utf-8"),
+        issuer="authcore",
+        audience="fluxgate",
+    )
+
+    return private_pem, config
+
+
+@pytest.fixture
+def jwt_client(client, jwt_environment):
+    _, config = jwt_environment
+    app.state.jwt_config = config
+    return client
+
+
+@pytest.fixture
+def create_token(jwt_environment):
+    private_pem, _ = jwt_environment
+
+    def _create_token(overrides=None):
+        now = int(time.time())
+
+        claims = {
+            "sub": "user_123",
+            "client_id": "client_123",
+            "iss": "authcore",
+            "aud": "fluxgate",
+            "iat": now,
+            "exp": now + 3600,
+        }
+
+        if overrides:
+            claims.update(overrides)
+
+        return jwt.encode(
+            claims,
+            private_pem,
+            algorithm="RS256",
+        )
+
+    return _create_token
 
 
 class MockStream(httpx.AsyncByteStream):
@@ -123,3 +192,145 @@ def test_revoking_unknown_api_key_returns_false():
 def test_empty_client_id_cannot_create_api_key():
     with pytest.raises(ValueError):
         create_api_key("")
+
+
+def test_valid_jwt(jwt_client, create_token, monkeypatch):
+    async def mock_send(self, request, **kwargs):
+        return httpx.Response(
+            status_code=200,
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    token = create_token()
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+
+
+def test_invalid_jwt_signature(jwt_client, jwt_environment):
+    private_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=2048,
+    )
+
+    wrong_private_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "sub": "user_123",
+            "client_id": "client_123",
+            "iss": "authcore",
+            "aud": "fluxgate",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        wrong_private_pem,
+        algorithm="RS256",
+    )
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_expired_jwt(jwt_client, create_token):
+    token = create_token({
+        "exp": int(time.time()) - 3600,
+    })
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_wrong_jwt_issuer(jwt_client, create_token):
+    token = create_token({"iss": "wrong-issuer"})
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_wrong_jwt_audience(jwt_client, create_token):
+    token = create_token({"aud": "another-service"})
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_jwt_missing_required_claim(jwt_client, create_token):
+    token = create_token({"sub": None})
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_jwt_unsupported_algorithm(jwt_client):
+    now = int(time.time())
+
+    token = jwt.encode(
+        {
+            "sub": "user_123",
+            "client_id": "client_123",
+            "iss": "authcore",
+            "aud": "fluxgate",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        "test-secret",
+        algorithm="HS256",
+    )
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_both_authentication_methods_rejected(
+    jwt_client,
+    create_token,
+    valid_api_key,
+):
+    token = create_token()
+
+    response = jwt_client.get(
+        "/api/auth/users",
+        headers={
+            "X-API-Key": valid_api_key,
+            "Authorization": f"Bearer {token}",
+        },
+    )
+
+    assert response.status_code == 401
