@@ -20,6 +20,7 @@ HOP_BY_HOP_HEADERS = {
 }
 
 RESERVED_HEADERS = {
+    "x-api-key",
     "x-client-id",
     "x-tenant-id",
     "x-user-id",

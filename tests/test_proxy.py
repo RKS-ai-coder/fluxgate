@@ -6,6 +6,7 @@ from app.api.gateway import (
     filter_request_headers,
     filter_response_headers,
 )
+from app.core.identity import API_KEYS, create_api_key
 from app.main import app
 
 
@@ -17,9 +18,20 @@ class MockStream(httpx.AsyncByteStream):
         pass
 
 
+@pytest.fixture(autouse=True)
+def reset_api_keys():
+    API_KEYS.clear()
+    yield
+    API_KEYS.clear()
+
+
 @pytest.fixture
 def client():
     with TestClient(app) as test_client:
+        api_key = create_api_key("client_123")
+
+        test_client.headers["X-API-Key"] = api_key
+
         yield test_client
 
 
@@ -101,6 +113,7 @@ def test_proxy_connection_error_returns_502(client, monkeypatch):
 
 def test_request_headers_remove_hop_by_hop_and_reserved_headers():
     headers = httpx.Headers({
+        "X-API-Key": "super_secret_key",
         "Host": "gateway.local",
         "Connection": "keep-alive, x-internal",
         "Keep-Alive": "timeout=5",
@@ -125,6 +138,7 @@ def test_request_headers_remove_hop_by_hop_and_reserved_headers():
     assert "x-client-id" not in filtered
     assert "x-tenant-id" not in filtered
     assert "x-forwarded-for" not in filtered
+    assert "x-api-key" not in filtered
 
     assert filtered["x-request-id"] == "request_123"
     assert filtered["content-type"] == "application/json"
@@ -223,6 +237,7 @@ def test_proxy_preserves_body_query_and_filters_headers(client, monkeypatch):
 
     # Reserved identity headers must not reach the upstream
     assert "x-client-id" not in captured["headers"]
+    assert "x-api-key" not in captured["headers"]
 
     # Ordinary application headers should be preserved
     assert captured["headers"]["x-request-id"] == "request_123"
