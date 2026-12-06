@@ -147,3 +147,183 @@ def test_response_headers_remove_hop_by_hop_headers():
     assert "keep-alive" not in filtered
     assert "x-internal" not in filtered
     assert filtered["content-type"] == "application/json"
+
+
+#parametrized test
+@pytest.mark.parametrize(
+    "method",
+    ["GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+)
+def test_proxy_forwards_supported_methods(client, monkeypatch, method):
+    captured = {}
+
+    async def mock_send(self, request, **kwargs):
+        captured["method"] = request.method
+        captured["url"] = str(request.url)
+
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.request(
+        method,
+        "/api/products/items/42",
+        headers={"X-Client-ID": "client_123"},
+    )
+
+    assert captured["method"] == method
+    assert captured["url"] == "http://localhost:8003/items/42"
+    assert response.status_code == 200
+
+
+# Test request forwarding
+def test_proxy_preserves_body_query_and_filters_headers(client, monkeypatch):
+    captured = {}
+
+    async def mock_send(self, request, **kwargs):
+        captured["method"] = request.method
+        captured["url"] = str(request.url)
+        captured["body"] = request.content
+        captured["headers"] = request.headers
+
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    request_body = b'{"name": "FluxGate", "active": true}'
+
+    response = client.post(
+        "/api/products/items/42?active=true&limit=10",
+        content=request_body,
+        headers={
+            "X-Client-ID": "client_123",
+            "X-Request-ID": "request_123",
+            "Content-Type": "application/json",
+        },
+    )
+
+    assert response.status_code == 200
+
+    # Request data must remain unchanged
+    assert captured["method"] == "POST"
+    assert captured["url"] == (
+        "http://localhost:8003/items/42?active=true&limit=10"
+    )
+    assert captured["body"] == request_body
+
+    # Reserved identity headers must not reach the upstream
+    assert "x-client-id" not in captured["headers"]
+
+    # Ordinary application headers should be preserved
+    assert captured["headers"]["x-request-id"] == "request_123"
+    assert captured["headers"]["content-type"] == "application/json"
+
+
+def test_proxy_preserves_upstream_status_and_headers(client, monkeypatch):
+
+    async def mock_send(self, request, **kwargs):
+        return httpx.Response(
+            status_code=201,
+            headers={
+                "content-type": "application/json",
+                "x-upstream-version": "v1",
+                "x-internal": "secret",
+                "connection": "keep-alive, x-internal",
+                "keep-alive": "timeout=5",
+            },
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get(
+        "/api/products/items/42",
+        headers={"X-Client-ID": "client_123"},
+    )
+
+    assert response.status_code == 201
+    assert response.json() == {"message": "upstream reached"}
+
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["x-upstream-version"] == "v1"
+
+    assert "connection" not in response.headers
+    assert "keep-alive" not in response.headers
+    assert "x-internal" not in response.headers
+    
+
+@pytest.mark.parametrize(
+    "status_code",
+    [400, 401, 403, 404, 422, 500, 503],
+)
+def test_proxy_preserves_upstream_error_status(
+    client,
+    monkeypatch,
+    status_code,
+):
+    async def mock_send(self, request, **kwargs):
+        return httpx.Response(
+            status_code=status_code,
+            headers={"content-type": "application/json"},
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get(
+        "/api/products/items/42",
+        headers={"X-Client-ID": "client_123"},
+    )
+
+    assert response.status_code == status_code
+    assert response.json() == {"message": "upstream reached"}
+
+
+def test_unknown_route_returns_404(client, monkeypatch):
+    async def mock_send(self, request, **kwargs):
+        pytest.fail("Upstream should not be contacted")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get(
+        "/api/unknown/resource",
+        headers={"X-Client-ID": "client_123"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "No upstream route configured"
+
+
+def test_proxy_handles_empty_request_body(client, monkeypatch):
+    captured = {}
+
+    async def mock_send(self, request, **kwargs):
+        captured["body"] = request.content
+
+        return httpx.Response(
+            status_code=200,
+            stream=MockStream(),
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get(
+        "/api/products/items/42",
+        headers={"X-Client-ID": "client_123"},
+    )
+
+    assert response.status_code == 200
+    assert captured["body"] == b""
