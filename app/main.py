@@ -6,6 +6,8 @@ from fastapi import FastAPI
 from app.api.gateway import router as gateway_router
 from app.api.health import router as health_router
 from app.core.jwt import load_jwt_config
+from app.core.rate_limiter import RedisRateLimiter
+from app.core.redis_client import create_redis_client
 from app.core.routing import load_route_registry
 
 
@@ -13,6 +15,10 @@ from app.core.routing import load_route_registry
 async def lifespan(app: FastAPI):
     app.state.route_registry = load_route_registry()
     app.state.jwt_config = load_jwt_config()
+    app.state.redis = create_redis_client()
+
+    app.state.rate_limiter = RedisRateLimiter(app.state.redis)
+    await app.state.rate_limiter.initialize()
 
     timeout = httpx.Timeout(
         connect=5.0,
@@ -30,6 +36,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await app.state.http_client.aclose()
+        await app.state.redis.aclose()
 
 
 app = FastAPI(

@@ -7,7 +7,6 @@ from app.api.gateway import (
     filter_response_headers,
 )
 from app.core.identity import API_KEYS, create_api_key
-from app.core.authorization import CLIENT_PERMISSIONS
 from app.main import app
 
 

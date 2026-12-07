@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from app.core.identity import API_KEYS, create_api_key
 from app.core.jwt import JWTConfig
-from app.core.authorization import CLIENT_PERMISSIONS
 from app.main import app
 
 
