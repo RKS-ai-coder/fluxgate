@@ -1,6 +1,7 @@
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from redis import Redis as SyncRedis
 
 from app.api.gateway import (
     filter_request_headers,
@@ -19,10 +20,17 @@ class MockStream(httpx.AsyncByteStream):
 
 
 @pytest.fixture(autouse=True)
-def reset_api_keys():
-    API_KEYS.clear()
+def reset_rate_limit_state():
+    redis = SyncRedis.from_url("redis://localhost:6379/0")
+
+    redis.delete("rate_limit:client_123")
+    redis.delete("rate_limit:client_456")
+
     yield
-    API_KEYS.clear()
+
+    redis.delete("rate_limit:client_123")
+    redis.delete("rate_limit:client_456")
+    redis.close()
 
 
 @pytest.fixture

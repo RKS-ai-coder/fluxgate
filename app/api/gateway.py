@@ -1,5 +1,8 @@
+import math
+
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
+from redis.exceptions import RedisError
 
 from app.core.authorization import authorize_route
 from app.core.identity import get_client
@@ -99,15 +102,56 @@ async def gateway(request: Request, path: str):
     )
 
     # 4. Resolve the client's rate-limit policy
-    _policy = get_policy(client_id)
+    policy = get_policy(client_id)
 
-    # 5. Resolve upstream URL
+    # 5. Enforce distributed rate limiting
+    rate_limiter = request.app.state.rate_limiter
+
+    try:
+        rate_limit_result = await rate_limiter.check(
+            client_id=client_id,
+            limit=policy.requests_limit,
+            window_seconds=policy.window_seconds,
+        )
+
+    except (RedisError, TimeoutError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Rate-limiting service temporarily unavailable",
+        ) from exc
+
+    remaining = max(
+        policy.requests_limit - rate_limit_result.current_requests,
+        0,
+    )
+
+    rate_limit_headers = {
+        "X-RateLimit-Limit": str(policy.requests_limit),
+        "X-RateLimit-Remaining": str(remaining),
+    }
+
+    if not rate_limit_result.allowed:
+        retry_after = max(
+            1,
+            math.ceil(rate_limit_result.retry_after_ms / 1000),
+        )
+
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={
+                **rate_limit_headers,
+                "Retry-After": str(retry_after),
+            },
+        )
+
+    # 6. Resolve upstream URL
     upstream_url = registry.resolve(
         path=request.url.path,
         query=request.url.query,
     )
 
-    # 6. Prepare outgoing request
+    # 7. Prepare outgoing request
     http_client: httpx.AsyncClient = request.app.state.http_client
 
     request_body = await request.body()
@@ -119,7 +163,7 @@ async def gateway(request: Request, path: str):
         content=request_body,
     )
 
-    # 7. Forward request and collect upstream response
+    # 8. Forward request and collect upstream response
     upstream_response = None
 
     try:
@@ -151,7 +195,7 @@ async def gateway(request: Request, path: str):
         if upstream_response is not None:
             await upstream_response.aclose()
 
-    # 8. Return upstream response
+    # 9. Return upstream response
     response = Response(
         content=response_body,
         status_code=upstream_response.status_code,
@@ -160,5 +204,8 @@ async def gateway(request: Request, path: str):
     response.raw_headers = filter_response_headers(
         upstream_response.headers
     )
+
+    for name, value in rate_limit_headers.items():
+        response.headers[name] = value
 
     return response
