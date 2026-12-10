@@ -14,6 +14,7 @@ dependencies = [
     "redis>=5.0,<7.0",
     "PyYAML>=6.0,<7.0",
     "PyJWT[crypto]>=2.10,<3",
+    "prometheus-client>=0.21,<1.0",
 ]
 
 [project.optional-dependencies]
@@ -28,3 +29,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+exclude = ["tests*"]

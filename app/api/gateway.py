@@ -169,10 +169,23 @@ async def gateway(request: Request, path: str):
 
     request_body = await request.body()
 
+    outbound_headers = [
+        (name, value)
+        for name, value in filter_request_headers(request.headers)
+        if name.decode("latin-1").lower() != "x-request-id"
+    ]
+
+    outbound_headers.append(
+        (
+            b"x-request-id",
+            request.state.request_id.encode("utf-8"),
+        )
+    )
+
     outbound_request = http_client.build_request(
         method=request.method,
         url=upstream_url,
-        headers=filter_request_headers(request.headers),
+        headers=outbound_headers,
         content=request_body,
     )
 

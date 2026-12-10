@@ -2,14 +2,17 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
+from prometheus_client import make_asgi_app
 
 from app.api.gateway import router as gateway_router
 from app.api.health import router as health_router
+from app.core.circuit_breaker import CircuitBreakerRegistry
 from app.core.jwt import load_jwt_config
 from app.core.rate_limiter import RedisRateLimiter
 from app.core.redis_client import create_redis_client
 from app.core.routing import load_route_registry
-from app.core.circuit_breaker import CircuitBreakerRegistry
+from app.observability.logging import configure_logging
+from app.observability.middleware import RequestLoggingMiddleware
 
 
 @asynccontextmanager
@@ -50,6 +53,7 @@ async def lifespan(app: FastAPI):
         await app.state.http_client.aclose()
         await app.state.redis.aclose()
 
+configure_logging()
 
 app = FastAPI(
     title="FluxGate",
@@ -57,6 +61,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+app.mount("/metrics", make_asgi_app())
+app.add_middleware(RequestLoggingMiddleware)
 
 app.include_router(health_router)
 app.include_router(gateway_router)
