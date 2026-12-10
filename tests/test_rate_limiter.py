@@ -64,13 +64,13 @@ async def test_clients_have_independent_rate_limits(limiter):
 async def test_window_expiration_allows_new_request(limiter):
     rate_limiter, _, client_id = limiter
 
-    first = await rate_limiter.check(client_id, 1, 1)
-    second = await rate_limiter.check(client_id, 1, 1)
+    first = await rate_limiter.check(client_id, 1, 2)
+    second = await rate_limiter.check(client_id, 1, 2)
 
     assert first.allowed is True
     assert second.allowed is False
 
-    await asyncio.sleep(1.1)
+    await asyncio.sleep(2.2)
 
     third = await rate_limiter.check(client_id, 1, 1)
 

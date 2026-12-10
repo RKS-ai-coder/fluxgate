@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from redis.exceptions import RedisError
 
 from app.core.authorization import authorize_route
+from app.core.circuit_breaker import CircuitOpenError
 from app.core.identity import get_client
 from app.core.policy import get_policy
 
@@ -113,7 +114,6 @@ async def gateway(request: Request, path: str):
             limit=policy.requests_limit,
             window_seconds=policy.window_seconds,
         )
-
     except (RedisError, TimeoutError) as exc:
         raise HTTPException(
             status_code=503,
@@ -151,7 +151,20 @@ async def gateway(request: Request, path: str):
         query=request.url.query,
     )
 
-    # 7. Prepare outgoing request
+    # 7. Check the upstream circuit breaker
+    circuit_breaker = request.app.state.circuit_breakers.get(
+        route.upstream
+    )
+
+    try:
+        await circuit_breaker.allow_request()
+    except CircuitOpenError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Upstream circuit breaker is open",
+        ) from exc
+
+    # 8. Prepare outgoing request
     http_client: httpx.AsyncClient = request.app.state.http_client
 
     request_body = await request.body()
@@ -163,7 +176,7 @@ async def gateway(request: Request, path: str):
         content=request_body,
     )
 
-    # 8. Forward request and collect upstream response
+    # 9. Forward request and collect upstream response
     upstream_response = None
 
     try:
@@ -179,23 +192,33 @@ async def gateway(request: Request, path: str):
             ]
         )
 
-    except httpx.TimeoutException:
+        # Record upstream outcome
+        if upstream_response.status_code >= 500:
+            await circuit_breaker.record_failure()
+        else:
+            await circuit_breaker.record_success()
+
+    except httpx.TimeoutException as exc:
+        await circuit_breaker.record_failure()
+
         raise HTTPException(
             status_code=504,
             detail="Upstream request timed out",
-        )
+        ) from exc
 
-    except httpx.RequestError:
+    except httpx.RequestError as exc:
+        await circuit_breaker.record_failure()
+
         raise HTTPException(
             status_code=502,
             detail="Upstream service unavailable",
-        )
+        ) from exc
 
     finally:
         if upstream_response is not None:
             await upstream_response.aclose()
 
-    # 9. Return upstream response
+    # 10. Return upstream response
     response = Response(
         content=response_body,
         status_code=upstream_response.status_code,

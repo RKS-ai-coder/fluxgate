@@ -9,6 +9,7 @@ from app.core.jwt import load_jwt_config
 from app.core.rate_limiter import RedisRateLimiter
 from app.core.redis_client import create_redis_client
 from app.core.routing import load_route_registry
+from app.core.circuit_breaker import CircuitBreakerRegistry
 
 
 @asynccontextmanager
@@ -18,6 +19,10 @@ async def lifespan(app: FastAPI):
     app.state.redis = create_redis_client()
 
     app.state.rate_limiter = RedisRateLimiter(app.state.redis)
+    app.state.circuit_breakers = CircuitBreakerRegistry(
+        failure_threshold=5,
+        recovery_timeout=30.0,
+    )
     await app.state.rate_limiter.initialize()
 
     timeout = httpx.Timeout(
@@ -27,8 +32,15 @@ async def lifespan(app: FastAPI):
         pool=5.0,
     )
 
+    limits = httpx.Limits(
+        max_connections=100,
+        max_keepalive_connections=20,
+        keepalive_expiry=5.0,
+    )
+
     app.state.http_client = httpx.AsyncClient(
         timeout=timeout,
+        limits=limits,
         follow_redirects=False,
     )
 

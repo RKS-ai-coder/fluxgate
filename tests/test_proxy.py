@@ -7,7 +7,7 @@ from app.api.gateway import (
     filter_request_headers,
     filter_response_headers,
 )
-from app.core.identity import API_KEYS, create_api_key
+from app.core.identity import create_api_key
 from app.main import app
 
 
@@ -117,6 +117,21 @@ def test_proxy_connection_error_returns_502(client, monkeypatch):
 
     assert response.status_code == 502
     assert response.json()["detail"] == "Upstream service unavailable"
+
+
+def test_proxy_pool_timeout_returns_504(client, monkeypatch):
+    async def mock_send(self, request, **kwargs):
+        raise httpx.PoolTimeout(
+            "Connection pool exhausted",
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get("/api/products/items/42")
+
+    assert response.status_code == 504
+    assert response.json()["detail"] == "Upstream request timed out"
 
 
 def test_request_headers_remove_hop_by_hop_and_reserved_headers():
@@ -383,4 +398,32 @@ def test_api_key_client_without_permission_gets_403(monkeypatch):
     assert response.status_code == 403
     assert response.json()["detail"] == (
         "Insufficient permissions to access this route"
+    )
+
+
+@pytest.mark.asyncio
+async def test_open_circuit_rejects_request_without_contacting_upstream(
+    client,
+    monkeypatch,
+):
+    route = client.app.state.route_registry.match(
+        "/api/products/items/42"
+    )
+
+    breaker = client.app.state.circuit_breakers.get(route.upstream)
+
+    # Trigger the failure threshold.
+    for _ in range(5):
+        await breaker.record_failure()
+
+    async def mock_send(self, request, **kwargs):
+        pytest.fail("Open circuit must not contact upstream")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    response = client.get("/api/products/items/42")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "Upstream circuit breaker is open"
     )
