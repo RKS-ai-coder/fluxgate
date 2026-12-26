@@ -63,6 +63,11 @@ class CircuitBreaker:
                 self.state = CircuitState.OPEN
                 self.opened_at = time.monotonic()
 
+    async def release_probe(self) -> None:
+        async with self.lock:
+            if self.state == CircuitState.HALF_OPEN:
+                self.probe_in_progress = False
+
 
 class CircuitBreakerRegistry:
     def __init__(

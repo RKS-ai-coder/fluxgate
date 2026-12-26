@@ -142,3 +142,39 @@ def test_route_rejects_duplicate_permissions():
             upstream="http://localhost:8001",
             required_permissions=["auth:read", "auth:read"],
         )
+
+
+def test_load_route_registry_uses_default_when_env_unset(monkeypatch):
+    from app.core.routing import load_route_registry
+
+    monkeypatch.delenv("ROUTES_CONFIG_PATH", raising=False)
+    registry = load_route_registry()
+
+    route = registry.match("/api/products/items")
+    assert route is not None
+    assert route.upstream == "http://localhost:8003"
+
+
+def test_load_route_registry_respects_env_override(monkeypatch, tmp_path):
+    from app.core.routing import load_route_registry
+
+    config_file = tmp_path / "custom_routes.yaml"
+    config_file.write_text(
+        """
+routes:
+  - prefix: /api/orders
+    upstream: http://upstream-orders:9000
+    required_permissions:
+      - orders:read
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("ROUTES_CONFIG_PATH", str(config_file))
+    registry = load_route_registry()
+
+    assert registry.match("/api/products/items") is None
+    route = registry.match("/api/orders/123")
+    assert route is not None
+    assert route.upstream == "http://upstream-orders:9000"
+    assert route.required_permissions == ["orders:read"]

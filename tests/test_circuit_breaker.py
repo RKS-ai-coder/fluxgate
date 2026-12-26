@@ -101,3 +101,47 @@ async def test_upstreams_have_independent_circuits():
 
     await products.allow_request()
     await products.record_success()
+
+
+@pytest.mark.asyncio
+async def test_release_probe_frees_half_open_without_changing_failures():
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=0.05,
+    )
+
+    await breaker.record_failure()
+    await asyncio.sleep(0.06)
+
+    await breaker.allow_request()
+    assert breaker.state == CircuitState.HALF_OPEN
+    assert breaker.probe_in_progress is True
+    assert breaker.failure_count == 1
+
+    await breaker.release_probe()
+    assert breaker.state == CircuitState.HALF_OPEN
+    assert breaker.probe_in_progress is False
+    assert breaker.failure_count == 1
+
+    # Another probe can now proceed and close the circuit
+    await breaker.allow_request()
+    await breaker.record_success()
+    assert breaker.state == CircuitState.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_release_probe_is_noop_when_closed_or_open():
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=10.0,
+    )
+
+    await breaker.release_probe()
+    assert breaker.state == CircuitState.CLOSED
+    assert breaker.probe_in_progress is False
+
+    await breaker.record_failure()
+    assert breaker.state == CircuitState.OPEN
+    await breaker.release_probe()
+    assert breaker.state == CircuitState.OPEN
+    assert breaker.failure_count == 1

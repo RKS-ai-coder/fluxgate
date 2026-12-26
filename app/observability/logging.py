@@ -2,6 +2,8 @@ import json
 import logging
 from datetime import UTC, datetime
 
+_EXTRA_FIELDS = ("request_id", "method", "route", "status_code", "duration_ms")
+
 
 class JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
@@ -12,9 +14,10 @@ class JSONFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
 
-        request_id = getattr(record, "request_id", None)
-        if request_id:
-            log_data["request_id"] = request_id
+        for field in _EXTRA_FIELDS:
+            value = getattr(record, field, None)
+            if value is not None:
+                log_data[field] = value
 
         if record.exc_info:
             log_data["exception"] = self.formatException(
@@ -32,3 +35,7 @@ def configure_logging() -> None:
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
     root_logger.setLevel(logging.INFO)
+
+    # Suppress INFO URL/query-string logs from outbound HTTP client internals.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)

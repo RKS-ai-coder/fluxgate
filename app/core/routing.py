@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -125,6 +126,12 @@ class RouteRegistry:
 
 
 def load_route_registry() -> RouteRegistry:
-    project_root = Path(__file__).resolve().parents[2]
-    config_path = project_root / "config" / "routes.yaml"
+    config_env = os.getenv("ROUTES_CONFIG_PATH")
+
+    if config_env:
+        config_path = Path(config_env)
+    else:
+        project_root = Path(__file__).resolve().parents[2]
+        config_path = project_root / "config" / "routes.yaml"
+
     return RouteRegistry.from_yaml(config_path)

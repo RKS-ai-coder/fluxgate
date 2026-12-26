@@ -3,16 +3,104 @@ services:
     image: redis:7.4-alpine
     container_name: fluxgate-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+    networks:
+      - fluxgate-net
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  fluxgate:
+    build: .
+    ports:
+      - "${FLUXGATE_PORT:-8080}:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+      REDIS_SOCKET_CONNECT_TIMEOUT: ${REDIS_SOCKET_CONNECT_TIMEOUT:-2.0}
+      REDIS_SOCKET_TIMEOUT: ${REDIS_SOCKET_TIMEOUT:-2.0}
+      REDIS_HEALTH_CHECK_INTERVAL: ${REDIS_HEALTH_CHECK_INTERVAL:-30}
+      ROUTES_CONFIG_PATH: ${ROUTES_CONFIG_PATH:-/app/config/routes.docker.yaml}
+      FLUXGATE_API_KEYS: ${FLUXGATE_API_KEYS:-}
+      FLUXGATE_JWT_PUBLIC_KEY_PATH: ${FLUXGATE_JWT_PUBLIC_KEY_PATH:-}
+      FLUXGATE_JWT_ISSUER: ${FLUXGATE_JWT_ISSUER:-authcore}
+      FLUXGATE_JWT_AUDIENCE: ${FLUXGATE_JWT_AUDIENCE:-fluxgate}
+      FLUXGATE_ENABLE_DOCS: ${FLUXGATE_ENABLE_DOCS:-false}
+      FLUXGATE_ENABLE_METRICS: ${FLUXGATE_ENABLE_METRICS:-false}
+      FLUXGATE_MAX_REQUEST_BODY_BYTES: ${FLUXGATE_MAX_REQUEST_BODY_BYTES:-1048576}
+      FLUXGATE_MAX_RESPONSE_BODY_BYTES: ${FLUXGATE_MAX_RESPONSE_BODY_BYTES:-5242880}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - fluxgate-net
+    restart: unless-stopped
+
+  upstream-auth:
+    image: python:3.12-slim
+    profiles: ["e2e"]
+    command: ["python", "/app/mock_upstream.py"]
+    environment:
+      SERVICE_NAME: auth
+      PORT: "8001"
+    volumes:
+      - ./scripts/mock_upstream.py:/app/mock_upstream.py:ro
+    networks:
+      - fluxgate-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  upstream-billing:
+    image: python:3.12-slim
+    profiles: ["e2e"]
+    command: ["python", "/app/mock_upstream.py"]
+    environment:
+      SERVICE_NAME: billing
+      PORT: "8002"
+    volumes:
+      - ./scripts/mock_upstream.py:/app/mock_upstream.py:ro
+    networks:
+      - fluxgate-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  upstream-products:
+    image: python:3.12-slim
+    profiles: ["e2e"]
+    command: ["python", "/app/mock_upstream.py"]
+    environment:
+      SERVICE_NAME: products
+      PORT: "8003"
+    volumes:
+      - ./scripts/mock_upstream.py:/app/mock_upstream.py:ro
+    networks:
+      - fluxgate-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2).read()"]
       interval: 5s
       timeout: 3s
       retries: 5
 
 volumes:
   redis_data:
+
+networks:
+  fluxgate-net:
+    driver: bridge

@@ -1,3 +1,6 @@
+import os
+from urllib.parse import urlsplit
+
 import pytest
 from fastapi.testclient import TestClient
 from redis import Redis as SyncRedis
@@ -6,9 +9,18 @@ from app.core.identity import create_api_key
 from app.main import app
 
 
+def _sync_redis_from_env() -> SyncRedis:
+    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    redis_password = os.getenv("REDIS_PASSWORD")
+    kwargs = {}
+    if redis_password and urlsplit(redis_url).password is None:
+        kwargs["password"] = redis_password
+    return SyncRedis.from_url(redis_url, **kwargs)
+
+
 @pytest.fixture(autouse=True)
 def reset_rate_limit_state():
-    redis = SyncRedis.from_url("redis://localhost:6379/0")
+    redis = _sync_redis_from_env()
 
     redis.delete("rate_limit:client_123")
     redis.delete("rate_limit:client_456")

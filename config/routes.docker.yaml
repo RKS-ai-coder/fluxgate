@@ -1,0 +1,15 @@
+routes:
+  - prefix: /api/auth
+    upstream: http://upstream-auth:8001
+    required_permissions:
+      - auth:read
+
+  - prefix: /api/billing
+    upstream: http://upstream-billing:8002
+    required_permissions:
+      - billing:read
+
+  - prefix: /api/products
+    upstream: http://upstream-products:8003
+    required_permissions:
+      - products:read

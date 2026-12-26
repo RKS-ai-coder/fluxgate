@@ -29,6 +29,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "e2e: end-to-end tests against a running Docker Compose deployment",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
