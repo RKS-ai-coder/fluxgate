@@ -392,8 +392,9 @@ async def test_open_circuit_rejects_request_without_contacting_upstream(
     breaker = client.app.state.circuit_breakers.get(route.upstream)
 
     # Trigger the failure threshold.
+    gen = await breaker.allow_request()
     for _ in range(5):
-        await breaker.record_failure()
+        await breaker.record_failure(gen)
 
     async def mock_send(self, request, **kwargs):
         pytest.fail("Open circuit must not contact upstream")
@@ -594,7 +595,8 @@ async def test_oversized_upstream_response_returns_502_and_releases_half_open_pr
     breaker.failure_threshold = 1
     breaker.recovery_timeout = 0.01
 
-    await breaker.record_failure()
+    gen = await breaker.allow_request()
+    await breaker.record_failure(gen)
     await asyncio.sleep(0.02)
 
     closed = False
@@ -643,7 +645,8 @@ async def test_half_open_probe_not_consumed_on_client_disconnect(
     breaker.failure_threshold = 1
     breaker.recovery_timeout = 0.01
 
-    await breaker.record_failure()
+    gen = await breaker.allow_request()
+    await breaker.record_failure(gen)
     await asyncio.sleep(0.02)
 
     async def disconnecting_stream(self):
@@ -710,7 +713,8 @@ async def test_half_open_probe_released_on_cancellation_or_unexpected_error(
     breakers = CircuitBreakerRegistry(failure_threshold=1, recovery_timeout=0.01)
     route = registry.match("/api/products/items")
     breaker = breakers.get(route.upstream)
-    await breaker.record_failure()
+    gen = await breaker.allow_request()
+    await breaker.record_failure(gen)
     await asyncio.sleep(0.02)
 
     api_key = create_api_key("client_123")
@@ -895,7 +899,8 @@ async def test_half_open_probe_released_when_build_request_raises(monkeypatch):
     breakers = CircuitBreakerRegistry(failure_threshold=1, recovery_timeout=0.01)
     route = registry.match("/api/products/items")
     breaker = breakers.get(route.upstream)
-    await breaker.record_failure()
+    gen = await breaker.allow_request()
+    await breaker.record_failure(gen)
     await asyncio.sleep(0.02)
 
     api_key = create_api_key("client_123")
@@ -930,4 +935,94 @@ async def test_half_open_probe_released_when_build_request_raises(monkeypatch):
         assert breaker.probe_in_progress is False
         assert breaker.failure_count == 1
     finally:
+        await app.state.http_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_gateway_late_success_from_old_generation_does_not_close_open_circuit(
+    monkeypatch,
+):
+    from starlette.requests import Request as StarletteRequest
+
+    from app.api.gateway import gateway
+    from app.core.circuit_breaker import CircuitBreakerRegistry, CircuitState
+    from app.core.routing import load_route_registry
+
+    class FakeRateResult:
+        allowed = True
+        current_requests = 1
+        retry_after_ms = 0
+
+    class FakeRateLimiter:
+        async def check(self, **kwargs):
+            return FakeRateResult()
+
+    entered_slow = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    async def mock_send(self, request, **kwargs):
+        if request.url.path == "/slow":
+            entered_slow.set()
+            await release_slow.wait()
+            return httpx.Response(status_code=200, stream=MockStream(), request=request)
+        return httpx.Response(status_code=500, stream=MockStream(), request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", mock_send)
+
+    registry = load_route_registry()
+    breakers = CircuitBreakerRegistry(failure_threshold=1, recovery_timeout=10.0)
+    route = registry.match("/api/products/slow")
+    breaker = breakers.get(route.upstream)
+
+    api_key = create_api_key("client_123")
+    app.state.route_registry = registry
+    app.state.circuit_breakers = breakers
+    app.state.rate_limiter = FakeRateLimiter()
+    app.state.max_request_body_bytes = 1024
+    app.state.max_response_body_bytes = 1024
+    app.state.http_client = httpx.AsyncClient()
+
+    def make_request(path: str, req_id: str) -> StarletteRequest:
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "raw_path": path.encode("latin-1"),
+            "query_string": b"",
+            "headers": [(b"x-api-key", api_key.encode("latin-1"))],
+            "app": app,
+            "state": {"request_id": req_id},
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        return StarletteRequest(scope, receive)
+
+    try:
+        # Admitted while CLOSED under generation 0, paused in flight.
+        slow_task = asyncio.create_task(
+            gateway(make_request("/api/products/slow", "req-slow"), "products/slow")
+        )
+        await asyncio.wait_for(entered_slow.wait(), timeout=2.0)
+
+        # Failing request opens the circuit and advances generation.
+        fail_resp = await gateway(
+            make_request("/api/products/fail", "req-fail"),
+            "products/fail",
+        )
+        assert fail_resp.status_code == 500
+        assert breaker.state == CircuitState.OPEN
+        open_gen = breaker.generation
+        assert open_gen > 0
+
+        # Slow request now completes with 200; must NOT close the OPEN circuit.
+        release_slow.set()
+        slow_resp = await asyncio.wait_for(slow_task, timeout=2.0)
+        assert slow_resp.status_code == 200
+        assert breaker.state == CircuitState.OPEN
+        assert breaker.generation == open_gen
+        assert breaker.failure_count == 1
+    finally:
+        release_slow.set()
         await app.state.http_client.aclose()
