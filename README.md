@@ -316,7 +316,7 @@ FLUXGATE_E2E_CLIENT_456_KEY="$KEY_456" \
 Latest verified local results:
 
 - **Ruff (`.venv/bin/ruff check .`):** passed (`All checks passed!`).
-- **Unit and integration tests (`.venv/bin/pytest -v`):** **183 passed, 10 skipped, 2 warnings** (the 10 skipped tests are the E2E tests in `tests/e2e/`, skipped when the required E2E environment variables are not set; the 2 warnings are `StarletteDeprecationWarning` from `fastapi.testclient` with `httpx` and `InsecureKeyLengthWarning` from the intentional 11-byte HS256 token in `test_jwt_unsupported_algorithm`).
+- **Unit and integration tests (`.venv/bin/pytest -v`):** **188 passed, 10 skipped, 2 warnings** (the 10 skipped tests are the E2E tests in `tests/e2e/`, skipped when the required E2E environment variables are not set; the 2 warnings are `StarletteDeprecationWarning` from `fastapi.testclient` with `httpx` and `InsecureKeyLengthWarning` from the intentional 11-byte HS256 token in `test_jwt_unsupported_algorithm`).
 - **Live Docker E2E suite (`.venv/bin/pytest tests/e2e -v`):** **10 passed** (1 warning: `StarletteDeprecationWarning`), executed against Compose `--profile e2e` with ephemeral API keys and a temporary read-only RS256 public key mount.
 
 ---
@@ -328,7 +328,7 @@ Latest verified local results:
 1. **`test`:** Checks out the repo, sets up Python 3.12, installs `.[dev]`, runs `ruff check .`, starts an authenticated `redis:7.4-alpine` container using a per-run masked password, executes `pytest -v`, and removes the container in an `always()` step.
 2. **`docker`:** Checks out the repo, sets up Python 3.12, installs `.[dev]`, verifies Compose rejects missing `REDIS_PASSWORD`, validates `docker compose --profile e2e config --quiet`, builds `fluxgate:ci`, generates masked ephemeral API keys, SHA-256 hashes, `REDIS_PASSWORD`, and an RS256 keypair inside `$RUNNER_TEMP`, starts the live Compose `--profile e2e` stack, waits for `http://localhost:8080/ready`, runs `pytest tests/e2e -v`, checks `docker compose logs fluxgate` for leaked secrets, and always runs `docker compose --profile e2e ... down` (without `-v`, preserving the Redis volume) and deletes the temporary files.
 
-The workflow does not publish images or deploy. It has been validated locally for YAML syntax and matching shell/Compose steps; the remote GitHub Actions run is pending the first push to GitHub.
+The workflow does not publish images or deploy. On the published release commit `8fe75ea`, [GitHub Actions run #51931129834](https://github.com/RKS-ai-coder/fluxgate/actions/runs/51931129834) passed both the `test` and `docker` jobs.
 
 ---
 

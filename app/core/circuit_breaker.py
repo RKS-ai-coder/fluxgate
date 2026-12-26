@@ -24,9 +24,10 @@ class CircuitBreaker:
         self.failure_count = 0
         self.opened_at = None
         self.probe_in_progress = False
+        self.generation = 0
         self.lock = asyncio.Lock()
 
-    async def allow_request(self) -> None:
+    async def allow_request(self) -> int:
         async with self.lock:
             if self.state == CircuitState.OPEN:
                 elapsed = time.monotonic() - self.opened_at
@@ -35,6 +36,7 @@ class CircuitBreaker:
                     raise CircuitOpenError("Circuit is open")
 
                 self.state = CircuitState.HALF_OPEN
+                self.generation += 1
 
             if self.state == CircuitState.HALF_OPEN:
                 if self.probe_in_progress:
@@ -43,16 +45,34 @@ class CircuitBreaker:
                     )
 
                 self.probe_in_progress = True
+                return self.generation
 
-    async def record_success(self) -> None:
-        async with self.lock:
-            self.failure_count = 0
-            self.state = CircuitState.CLOSED
-            self.opened_at = None
-            self.probe_in_progress = False
+            return self.generation
 
-    async def record_failure(self) -> None:
+    async def record_success(self, generation: int) -> None:
         async with self.lock:
+            if generation != self.generation:
+                return
+
+            if self.state == CircuitState.CLOSED:
+                self.failure_count = 0
+                return
+
+            if self.state == CircuitState.HALF_OPEN:
+                self.failure_count = 0
+                self.state = CircuitState.CLOSED
+                self.opened_at = None
+                self.probe_in_progress = False
+                self.generation += 1
+
+    async def record_failure(self, generation: int) -> None:
+        async with self.lock:
+            if generation != self.generation:
+                return
+
+            if self.state == CircuitState.OPEN:
+                return
+
             self.failure_count += 1
             self.probe_in_progress = False
 
@@ -62,11 +82,16 @@ class CircuitBreaker:
             ):
                 self.state = CircuitState.OPEN
                 self.opened_at = time.monotonic()
+                self.generation += 1
 
-    async def release_probe(self) -> None:
+    async def release_probe(self, generation: int) -> None:
         async with self.lock:
-            if self.state == CircuitState.HALF_OPEN:
+            if (
+                self.state == CircuitState.HALF_OPEN
+                and generation == self.generation
+            ):
                 self.probe_in_progress = False
+                self.generation += 1
 
 
 class CircuitBreakerRegistry:

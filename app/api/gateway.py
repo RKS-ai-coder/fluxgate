@@ -301,7 +301,7 @@ async def gateway(request: Request, path: str):
     )
 
     try:
-        await circuit_breaker.allow_request()
+        circuit_generation = await circuit_breaker.allow_request()
     except CircuitOpenError as exc:
         raise HTTPException(
             status_code=503,
@@ -356,13 +356,13 @@ async def gateway(request: Request, path: str):
 
         # Record upstream outcome
         if upstream_response.status_code >= 500:
-            await circuit_breaker.record_failure()
+            await circuit_breaker.record_failure(circuit_generation)
         else:
-            await circuit_breaker.record_success()
+            await circuit_breaker.record_success(circuit_generation)
         outcome_recorded = True
 
     except httpx.TimeoutException as exc:
-        await circuit_breaker.record_failure()
+        await circuit_breaker.record_failure(circuit_generation)
         outcome_recorded = True
 
         raise HTTPException(
@@ -371,7 +371,7 @@ async def gateway(request: Request, path: str):
         ) from exc
 
     except httpx.RequestError as exc:
-        await circuit_breaker.record_failure()
+        await circuit_breaker.record_failure(circuit_generation)
         outcome_recorded = True
 
         raise HTTPException(
@@ -385,7 +385,9 @@ async def gateway(request: Request, path: str):
                 await upstream_response.aclose()
         finally:
             if not outcome_recorded:
-                await asyncio.shield(circuit_breaker.release_probe())
+                await asyncio.shield(
+                    circuit_breaker.release_probe(circuit_generation)
+                )
 
     # 12. Return upstream response
     response = Response(
